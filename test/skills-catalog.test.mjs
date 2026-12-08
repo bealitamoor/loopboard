@@ -229,7 +229,8 @@ test('the "open" API accepts a catalogued skill outside the roots and nothing el
   const srv = await startServer(cfg, { port: 0, platform: { openInEditor: async (...a) => calls.push(a), reveal: async () => { } } });
   const { token } = await import('../engine/lib.mjs');
   const post = async p => {
-    const r = await fetch(`http://localhost:${srv.port}/api/open`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${srv.port}`, 'x-hub-token': token(cfg) }, body: JSON.stringify(p) });
+    const r = await fetch(`http://localhost:${srv.port}/api/open`, { method: 'POST', headers: { 'content-type': 'application/json', connection: 'close', origin: `http://localhost:${srv.port}`, 'x-hub-token': token(cfg) }, body: JSON.stringify(p) });
+    await r.text();
     return r.status;
   };
   const home = path.join(w.home, '.claude/skills/home-thing/SKILL.md');

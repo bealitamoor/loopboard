@@ -31,7 +31,8 @@ export function scan(text) {
 
 function* files(dir) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) yield* files(path.join(dir, e.name)); }
+    if (SKIP_DIRS.has(e.name)) continue;
+    if (e.isDirectory()) yield* files(path.join(dir, e.name));
     else if (e.isFile()) yield path.join(dir, e.name);
   }
 }
