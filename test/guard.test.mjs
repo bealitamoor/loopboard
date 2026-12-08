@@ -128,6 +128,8 @@ test('6. STATUS.md must be updated before the session stops', () => {
   assert.equal(warn.decision, undefined, 'second stop warns instead of looping');
   assert.match(warn.systemMessage, /still not updated/);
   fs.writeFileSync(SF, STATUS.replace('updated: 2026-01-01', 'updated: 2026-11-22'));
+  const future = new Date(Date.now() + 2000);
+  fs.utimesSync(SF, future, future);
   assert.equal(run('stop', { ...sess, stop_hook_active: false }), null, 'updated STATUS.md lets the session end');
   // files in skipped folders and STATUS.md itself are not tracked
   const s2 = { session_id: 'stop-test-2', cwd: w.dir };
