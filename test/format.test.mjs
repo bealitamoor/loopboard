@@ -116,3 +116,46 @@ test('the demo workspace builds with zero issues and has the three workstreams',
   assert.ok(r.streams.every(s => Object.keys(s.thread).length > 0), 'each demo stream has a thread');
   cleanup(path.dirname(dir), data);
 });
+
+test('frontmatter preserves # inside summary, kitFields unfences code blocks, and reserved/corrupt issues are caught', () => {
+  const w = workspace({
+    'STATUS.md': status({ summary: 'Fix issue #42 # urgent note' }, '| PROJECT | Bad | plan | todo | — | — | |\n| T1 | Ok | plan | todo | — | — | |') + '\n## Items\n### T1\n- kit: kit.md\n',
+    'kit.md': '# Kit\n\n## Title\n```txt\nHello world\n```\n',
+    'THREAD.jsonl': '{"op":"add","cid":"c1","at":"2026-01-01T00:00:00Z","item":"T1","kind":"note","by":"agent","text":"ok"}\nnot-json\n',
+  });
+  const r = build(w.cfg(), { write: false });
+  assert.equal(r.streams[0].summary, 'Fix issue #42 # urgent note');
+  assert.equal(r.streams[0].items.T1.kit.fields[0].text, 'Hello world');
+  const msgs = r.issues.map(i => i.msg);
+  assert.ok(msgs.some(m => /`PROJECT` is reserved/.test(m)));
+  assert.ok(msgs.some(m => /corrupt JSONL line/.test(m)));
+  cleanup(w.dir, w.data);
+});
+
+test('10-column schema v3 board, extended Items keys, and migrateWorkspace work end-to-end', async () => {
+  const { migrateWorkspace } = await import('../engine/migrate.mjs');
+  const w = workspace({
+    'STATUS.md': status({ title: 'Alpha Ops' }, '| T1 | Fix login crash | build | waiting | Approve fix | 2026-06-15 | note |') + '\n## Items\n### T1\n- start: 2026-06-10\n- labels: auth, urgent\n- epic: EP-1\n- points: 3\n- ask: Ship A | or B?\n- rec: Ship A | fastest\n- mins: 2\n',
+    'THREAD.jsonl': '{"op":"edit","at":"2026-06-01T00:00:00Z","item":"T1","field":"Next step","from":"a","to":"b","by":"agent"}\n',
+  });
+  const dry = migrateWorkspace(w.cfg(), { dryRun: true });
+  assert.equal(dry.migrated.length, 1);
+  assert.ok(!fs.readFileSync(path.join(w.dir, 'STATUS.md'), 'utf8').includes('schema: 3'), 'dry-run writes nothing');
+  const real = migrateWorkspace(w.cfg(), { dryRun: false });
+  assert.equal(real.migrated.length, 1);
+  assert.equal(migrateWorkspace(w.cfg()).migrated.length, 0, 'migration is idempotent');
+  const r = build(w.cfg(), { write: false });
+  assert.deepEqual(r.issues, []);
+  const row = r.streams[0].rows[0];
+  assert.equal(row.type, 'bug');
+  assert.equal(row.owner, 'you');
+  assert.equal(row.due, '2026-06-15');
+  assert.equal(row.start, '2026-06-10');
+  assert.deepEqual(row.labels, ['auth', 'urgent']);
+  assert.equal(row.points, 3);
+  assert.equal(row.ask, 'Ship A | or B?');
+  assert.equal(row.rec, 'Ship A | fastest');
+  assert.equal(row.mins, 2);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(w.dir, 'THREAD.jsonl'), 'utf8').trim()).field, 'next');
+  cleanup(w.dir, w.data);
+});

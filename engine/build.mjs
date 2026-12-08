@@ -7,16 +7,15 @@
 import { writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import {
-  ENGINE, stagesOf, STATUSES, HEALTH, REQUIRED, SECTIONS, BOARD_COLS, ITEM_KEYS, COMMENT_KINDS,
-  read, stat, ls, slug, discover, relTo, readThread,
+  ENGINE, stagesOf, KIND_META, STATUSES, PRIORITIES, OWNERS, KEY_RE, HEALTH, REQUIRED, SECTIONS, KNOWN_BOARD_COLS, ITEM_KEYS, RAW_ITEM_KEYS, COMMENT_KINDS,
+  read, stat, ls, discover, relTo, readThreadEvents, foldThread, daysSince, isIsoDate, cleanToken, collectActivity, openComments,
 } from './lib.mjs';
 import { collectSkills } from './skills.mjs';
 
 const VIDEO = /\.(mp4|mov|webm|m4v)$/i, IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i, PAGE = /\.(html?|svg)$/i;
 export const TOKEN_PLACEHOLDER = '__HUB_TOKEN__';
 
-const clean = s => String(s ?? '').replace(/[`*]/g, '').trim().toLowerCase();
-const daysSince = d => { const today = new Date(); today.setHours(0, 0, 0, 0); const t = Date.parse(d); return Number.isNaN(t) ? null : Math.floor((today - t) / 864e5); };
+const clean = cleanToken;
 
 function splitBy(body, re) { // → [{name, lines}] split on headings matching re (group 1 = name)
   const out = []; let cur = { name: '', lines: [] };
@@ -83,7 +82,12 @@ function kitFields(abs) { // a markdown kit → copy-ready fields: "## Section" 
     }
     if (cur) fields.push(cur);
   }
-  return { top: top.join('\n').trim(), fields: fields.map(f => ({ label: f.label, text: f.lines.join('\n').trim() })).filter(f => f.text) };
+  const unfence = s => {
+    const t = s.trim();
+    const m = t.match(/^```[^\n]*\n([\s\S]*?)\n```$/);
+    return m && !m[1].includes('\n```') ? m[1].trim() : t;
+  };
+  return { top: unfence(top.join('\n')), fields: fields.map(f => ({ label: f.label, text: unfence(f.lines.join('\n')) })).filter(f => f.text) };
 }
 
 function scanPages(cfg, dir) { // .html/.svg visuals inside the workstream folder (not renders, not deps)
@@ -108,11 +112,23 @@ export function build(cfg, opts = {}) {
 
   for (const { id, file, dir, fm, body } of found) {
     const relFile = relTo(cfg, file);
-    const warn = msg => issues.push({ file: relFile, msg });
-    for (const k of REQUIRED) if (!fm[k]) warn(`missing frontmatter \`${k}\``);
+    const issue = (msg, severity = 'error', code = 'format') => issues.push({ file: relFile, msg, severity, code });
+    const warn = (msg, code = 'format') => issue(msg, 'error', code);
+    const advisory = (msg, code = 'warn') => issue(msg, 'warn', code);
+    for (const k of REQUIRED) if (!fm[k]) warn(`missing frontmatter \`${k}\``, 'missing_fm');
+    if (fm.key && !KEY_RE.test(fm.key)) warn(`invalid frontmatter \`key: ${fm.key}\` (expected 2-6 uppercase alphanumeric chars)`, 'invalid_key');
+    if (fm.updated && !isIsoDate(fm.updated)) warn(`invalid \`updated\` date \`${fm.updated}\` (expected YYYY-MM-DD)`, 'invalid_date');
     const stages = KINDS[fm.kind] || [];
-    if (!KINDS[fm.kind]) warn(`unknown kind \`${fm.kind}\` (known: ${Object.keys(KINDS).join(', ')})`);
-    if (fm.health && !HEALTH.includes(fm.health)) warn(`unknown health \`${fm.health}\``);
+    if (!KINDS[fm.kind]) warn(`unknown kind \`${fm.kind}\` (known: ${Object.keys(KINDS).join(', ')})`, 'unknown_kind');
+    if (fm.health && !HEALTH.includes(fm.health)) warn(`unknown health \`${fm.health}\``, 'unknown_health');
+    const kindMeta = KIND_META[fm.kind] || { issueTypes: ['task'], defaultIssueType: 'task', views: ['sprint', 'backlog', 'timeline', 'activity', 'discussion', 'notes', 'pages', 'rules'] };
+    const sprintItems = (fm.sprint_items || '').split(',').map(x => x.trim()).filter(Boolean);
+    const sprintSize = fm.sprint_size ? Number(fm.sprint_size) : null;
+    const maxSprint = cfg.sprints?.maxSize || 7;
+    if (fm.sprint_start && !isIsoDate(fm.sprint_start)) warn(`invalid \`sprint_start\` date \`${fm.sprint_start}\``, 'invalid_sprint_dates');
+    if (fm.sprint_end && !isIsoDate(fm.sprint_end)) warn(`invalid \`sprint_end\` date \`${fm.sprint_end}\``, 'invalid_sprint_dates');
+    if (sprintSize !== null && (!Number.isInteger(sprintSize) || sprintSize < 1 || sprintSize > maxSprint)) warn(`\`sprint_size: ${fm.sprint_size}\` must be 1..${maxSprint}`, 'sprint_size_over_cap');
+    if (sprintItems.length > maxSprint) warn(`\`sprint_items\` has ${sprintItems.length} items (max ${maxSprint})`, 'sprint_over_cap');
 
     const secs = splitBy(body, /^##\s+(.+?)\s*$/).filter(s => s.name);
     const sec = n => secs.find(s => s.name.toLowerCase() === n.toLowerCase());
@@ -120,24 +136,48 @@ export function build(cfg, opts = {}) {
     const md = n => { const s = sec(n); return s ? fixLinks(s.lines.join('\n').trim(), dir) : ''; };
 
     // ---- board
-    const rows = []; let extra = [];
+    const rows = []; let extra = [], hasPriorityCol = false, hasOwnerCol = false;
     const t = sec('Board') && table(sec('Board').lines);
     if (sec('Board') && !t) warn('`## Board` has no markdown table');
     if (t) {
       const head = t.head.map(h => clean(h));
       for (const c of ['id', 'item', 'stage', 'status']) if (!head.includes(c)) warn(`\`## Board\` has no \`${c}\` column`);
       const col = c => head.indexOf(c);
-      extra = t.head.map((h, i) => [h, i]).filter(([, i]) => !BOARD_COLS.includes(head[i]));
+      hasPriorityCol = col('priority') >= 0;
+      hasOwnerCol = col('owner') >= 0;
+      const colAny = (...cs) => { for (const c of cs) { const i = head.indexOf(c); if (i >= 0) return i; } return -1; };
+      extra = t.head.map((h, i) => [h, i]).filter(([, i]) => !KNOWN_BOARD_COLS.has(head[i]));
       const seen = new Set();
       for (const r of t.rows) {
-        const g = c => (col(c) >= 0 ? r[col(c)] || '' : '');
-        const row = { id: g('id').replace(/[`*]/g, '').trim(), item: fixLinks(g('item'), dir), stage: clean(g('stage')), status: clean(g('status')),
-          next: fixLinks(g('next step'), dir), date: g('date'), note: fixLinks(g('note'), dir), extra: extra.map(([, i]) => fixLinks(r[i] || '', dir)) };
+        const g = (...cs) => { const ci = colAny(...cs); return ci >= 0 ? r[ci] || '' : ''; };
+        const rawStatus = clean(g('status'));
+        const hasType = col('type') >= 0, hasPrio = col('priority') >= 0, hasOwner = col('owner') >= 0;
+        const rawType = clean(g('type')), rawPrio = clean(g('priority')), rawOwner = clean(g('owner'));
+        const rawDue = g('due', 'date').trim();
+        const due = (rawDue === '-' || rawDue === '') ? '—' : rawDue;
+        const row = {
+          id: g('id').replace(/[`*]/g, '').trim(),
+          type: rawType || kindMeta.defaultIssueType || 'task',
+          item: fixLinks(g('item'), dir),
+          priority: rawPrio || 'p2',
+          stage: clean(g('stage')),
+          status: rawStatus,
+          owner: rawOwner || (rawStatus === 'waiting' ? 'you' : 'agent'),
+          due, date: due,
+          next: fixLinks(g('next step', 'next'), dir),
+          note: fixLinks(g('note'), dir),
+          extra: extra.map(([, i]) => fixLinks(r[i] || '', dir)),
+        };
         if (!row.id) warn(`board row "${row.item.slice(0, 40)}" has no ID`);
-        else if (seen.has(row.id)) warn(`duplicate board ID \`${row.id}\``);
+        else if (row.id === 'PROJECT') warn('board row ID `PROJECT` is reserved for the project-level discussion', 'reserved_id');
+        else if (seen.has(row.id)) warn(`duplicate board ID \`${row.id}\``, 'duplicate_id');
         seen.add(row.id);
-        if (!STATUSES.includes(row.status)) warn(`row ${row.id}: unknown status \`${g('status')}\``);
-        if (stages.length && !stages.includes(row.stage)) warn(`row ${row.id}: stage \`${g('stage')}\` is not a ${fm.kind} stage (${stages.join(', ')})`);
+        if (!STATUSES.includes(row.status)) warn(`row ${row.id}: unknown status \`${g('status')}\``, 'invalid_status');
+        if (stages.length && !stages.includes(row.stage)) warn(`row ${row.id}: stage \`${g('stage')}\` is not a ${fm.kind} stage (${stages.join(', ')})`, 'invalid_stage');
+        if (hasType && rawType && !kindMeta.issueTypes.includes(rawType)) warn(`row ${row.id}: unknown type \`${rawType}\` for ${fm.kind}`, 'invalid_type');
+        if (hasPrio && rawPrio && !PRIORITIES.includes(rawPrio)) warn(`row ${row.id}: unknown priority \`${rawPrio}\``, 'invalid_priority');
+        if (hasOwner && rawOwner && !OWNERS.includes(rawOwner)) warn(`row ${row.id}: unknown owner \`${rawOwner}\``, 'invalid_owner');
+        if (due && due !== '—' && !isIsoDate(due)) warn(`row ${row.id}: invalid date \`${due}\` (expected YYYY-MM-DD or —)`, 'invalid_due');
         rows.push(row);
       }
     }
@@ -147,12 +187,13 @@ export function build(cfg, opts = {}) {
     if (sec('Items')) {
       for (const blk of splitBy(sec('Items').lines.join('\n'), /^###\s+(.+?)\s*$/).filter(b => b.name)) {
         const iid = blk.name.split(/\s+[·—–-]\s+/)[0].replace(/[`*]/g, '').trim();
-        const it = { id: iid, title: blk.name.slice(iid.length).replace(/^\s*[·—–-]\s*/, ''), docs: [], urls: [], cmds: [], copies: [], notes: [] };
+        const it = { id: iid, title: blk.name.slice(iid.length).replace(/^\s*[·—–-]\s*/, ''), docs: [], urls: [], cmds: [], copies: [], labels: [], depends: [], notes: [] };
         for (const line of blk.lines) {
           const kv = line.match(/^\s*[-*]\s+([a-z]+)\s*:\s*(.+)$/);
           if (!kv || !ITEM_KEYS.includes(kv[1])) { it.notes.push(line); continue; }
           const [, key, val] = kv;
-          const [label, value] = val.includes(' | ') ? [val.slice(0, val.indexOf(' | ')).trim(), val.slice(val.indexOf(' | ') + 3).trim()] : ['', val.trim()];
+          const raw = val.trim();
+          const [label, value] = !RAW_ITEM_KEYS.has(key) && raw.includes(' | ') ? [raw.slice(0, raw.indexOf(' | ')).trim(), raw.slice(raw.indexOf(' | ') + 3).trim()] : ['', raw];
           const v = value.replace(/^`|`$/g, '');
           if (key === 'folder') { const f = fileRef(cfg, dir, v); if (!f.exists) warn(`item ${iid}: folder not found \`${v}\``); else it.folder = { ...f, files: listFolder(f.abs) }; }
           else if (key === 'play') { const f = fileRef(cfg, dir, v); if (!f.exists) warn(`item ${iid}: play file not found \`${v}\``); else it.play = f; }
@@ -161,7 +202,16 @@ export function build(cfg, opts = {}) {
           else if (key === 'url') it.urls.push({ label: label || 'Open', url: v });
           else if (key === 'cmd') it.cmds.push({ label: label || 'Run', cmd: v, full: /^cd\s/.test(v) ? v : `cd "${dir}" && ${v}` });
           else if (key === 'copy') it.copies.push({ label: label || 'Copy', text: v });
+          else if (key === 'start') { if (!isIsoDate(v)) warn(`item ${iid}: invalid start date \`${v}\``, 'invalid_start'); else it.start = v; }
+          else if (key === 'labels') it.labels = v.split(',').map(x => x.trim()).filter(Boolean);
+          else if (key === 'epic') it.epic = v;
+          else if (key === 'depends') it.depends = v.split(',').map(x => x.trim()).filter(Boolean);
+          else if (key === 'points') { const n = Number(v); if (!Number.isFinite(n) || n < 0) warn(`item ${iid}: invalid points \`${v}\``, 'invalid_points'); else it.points = n; }
+          else if (key === 'ask') it.ask = raw;
+          else if (key === 'rec') it.rec = raw;
+          else if (key === 'mins') { const n = Number(v); if (!Number.isFinite(n) || n <= 0) warn(`item ${iid}: invalid mins \`${v}\``, 'invalid_mins'); else it.mins = n; }
         }
+        for (const dep of it.depends) if (!rows.some(r => r.id === dep)) advisory(`item \`${iid}\` depends on unknown row \`${dep}\``, 'missing_dep');
         it.notes = fixLinks(it.notes.join('\n').trim(), dir);
         // preview: explicit play, else newest video in the folder, else newest image
         const pick = re => it.folder?.files.find(f => re.test(f.name));
@@ -184,9 +234,37 @@ export function build(cfg, opts = {}) {
     const counts = Object.fromEntries(STATUSES.map(s => [s, rows.filter(r => r.status === s).length]));
     if (fm.now && !rows.some(r => r.id === fm.now)) warn(`\`now: ${fm.now}\` is not a board ID`);
 
+    const { events: threadEvents, badLines } = readThreadEvents(dir);
+    if (badLines.length) warn(`corrupt JSONL line(s) in THREAD.jsonl: ${badLines.join(', ')}`, 'corrupt_thread');
+    const thread = foldThread(threadEvents);
+    const sprintSet = new Set(sprintItems);
+    for (const sid of sprintItems) if (!rows.some(r => r.id === sid)) advisory(`\`sprint_items\` references unknown row \`${sid}\``, 'invalid_sprint_item');
+    for (const row of rows) {
+      const it = items[row.id];
+      const th = thread[row.id] || [];
+      row.start = it?.start || '';
+      row.labels = it?.labels || [];
+      row.epic = it?.epic || '';
+      row.depends = it?.depends || [];
+      row.points = it?.points ?? null;
+      row.ask = it?.ask || '';
+      row.rec = it?.rec || '';
+      row.mins = it?.mins ?? null;
+      row.primaryUrl = it?.urls?.[0] || null;
+      row.inSprint = sprintSet.has(row.id);
+      row.openComments = th.filter(c => c.state === 'open').length;
+      row.commentCount = th.filter(c => c.kind !== 'edit').length;
+    }
+    const sprint = fm.sprint ? {
+      number: Number(fm.sprint) || fm.sprint, start: fm.sprint_start || '', end: fm.sprint_end || '',
+      goal: fm.sprint_goal || '', size: sprintSize || maxSprint, items: sprintItems,
+    } : null;
+
     streams.push({
-      id, ...fm, age: daysSince(fm.updated), stages, folder: relTo(cfg, dir), dirAbs: dir, statusAbs: file,
-      rows, extraHead: extra.map(([h]) => h), items, waiting, counts, rules, pages: scanPages(cfg, dir), thread: readThread(dir),
+      id, ...fm, age: daysSince(fm.updated), stages, issueTypes: kindMeta.issueTypes, views: kindMeta.views, sprint,
+      hasPriorityCol, hasOwnerCol,
+      folder: relTo(cfg, dir), dirAbs: dir, statusAbs: file,
+      rows, extraHead: extra.map(([h]) => h), items, waiting, counts, rules, pages: scanPages(cfg, dir), thread,
       waitMd: md('Waiting on you'), nowMd: md('Now'), nextMd: md('Next'), doneMd: md('Done recently'), linksMd: md('Links'),
     });
   }
@@ -194,15 +272,19 @@ export function build(cfg, opts = {}) {
   streams.sort((a, b) => rank(a.area) - rank(b.area) || String(a.area || '').localeCompare(String(b.area || '')) || a.title.localeCompare(b.title));
 
   const data = {
-    built: new Date().toISOString(), mode, roots: cfg.roots, streams, issues, STATUSES, KINDS: COMMENT_KINDS,
+    built: new Date().toISOString(), mode, roots: cfg.roots, streams, issues, STATUSES, PRIORITIES, OWNERS, KINDS: COMMENT_KINDS,
+    schema: { kinds: KIND_META, sprints: cfg.sprints },
+    activity: collectActivity(streams, { limit: 300 }),
     skills: collectSkills(cfg), url: `http://localhost:${cfg.port}/hub/`, canEditor: !!cfg.editor && cfg.editor !== 'none', token: TOKEN_PLACEHOLDER,
   };
   const json = JSON.stringify(data).replace(/</g, '\\u003c');
   const css = read(path.join(ENGINE, 'hub.css')), js = read(path.join(ENGINE, 'client.js'));
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
+<script>(function(){try{var t=localStorage.getItem('loopboard-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}})();</script>
 <title>Loopboard</title><style>${css}</style></head><body>
 <aside class="side" id="side"></aside><div class="shell"><header class="topbar" id="top"></header><div class="scroll" id="scroll"><div id="nav"></div><main id="main"></main></div></div>
-<div id="lb"><img alt=""></div><div id="toast"></div>
+<dialog id="cmdk" class="cmdk" aria-label="Command palette"></dialog>
+<div id="lb"><img alt=""></div><div id="toast"></div><div id="sr-status" class="sr-only" aria-live="polite"></div>
 <script id="data" type="application/json">${json}</script><script>${js}</script></body></html>`;
   const out = path.join(cfg.dataDir, 'index.html');
   if (opts.write !== false) { mkdirSync(cfg.dataDir, { recursive: true }); writeFileSync(out, html); }

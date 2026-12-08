@@ -16,6 +16,7 @@ export const DEFAULTS = {
   kinds: {},
   guard: true,
   skills: { user: true, dirs: [] },
+  sprints: { maxSize: 7, defaultDays: 7, activeBoards: [] },
 };
 export const MODES = ['auto', 'single', 'multi'];
 
@@ -60,11 +61,19 @@ export function normalize(raw, base) {
     if (sk.user !== undefined && typeof sk.user !== 'boolean') problems.push('`skills.user` must be true or false');
     if (sk.dirs !== undefined) strs('skills.dirs', sk.dirs);
   }
+  const sp = c.sprints;
+  if (!sp || typeof sp !== 'object' || Array.isArray(sp)) problems.push('`sprints` must be an object like { "maxSize": 7, "defaultDays": 7, "activeBoards": [] }');
+  else {
+    if (sp.maxSize !== undefined && (!Number.isInteger(sp.maxSize) || sp.maxSize < 1 || sp.maxSize > 100)) problems.push('`sprints.maxSize` must be an integer from 1 to 100');
+    if (sp.defaultDays !== undefined && (!Number.isInteger(sp.defaultDays) || sp.defaultDays < 1 || sp.defaultDays > 90)) problems.push('`sprints.defaultDays` must be an integer from 1 to 90');
+    if (sp.activeBoards !== undefined) strs('sprints.activeBoards', sp.activeBoards);
+  }
   if (problems.length) throw new HubError('invalid config: ' + problems.join('; '));
   const home = (process.platform === 'win32' ? process.env.USERPROFILE || process.env.HOME : process.env.HOME || process.env.USERPROFILE) || os.homedir();
   const dir = d => path.resolve(base, d === '~' ? home : /^~[\\/]/.test(d) ? path.join(home, d.slice(2)) : d);
   const skills = { user: c.skills.user !== false, dirs: (c.skills.dirs || []).map(dir) };
-  return { ...c, skills, roots: c.roots.map(r => path.resolve(base, r)), base };
+  const sprints = { maxSize: sp.maxSize ?? DEFAULTS.sprints.maxSize, defaultDays: sp.defaultDays ?? DEFAULTS.sprints.defaultDays, activeBoards: sp.activeBoards || [] };
+  return { ...c, skills, sprints, roots: c.roots.map(r => path.resolve(base, r)), base };
 }
 
 // → { file, base, roots (absolute), mode, areas, skip, port, editor, kinds, guard, dataDir }
