@@ -12,7 +12,7 @@ import http from 'node:http';
 import { createReadStream, statSync, existsSync, readFileSync } from 'node:fs';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import path from 'node:path';
-import { HubError, isInside, token, relTo } from './lib.mjs';
+import { HubError, isInside, token, relTo, streams, threadFile, collectActivity, stat } from './lib.mjs';
 import { build, TOKEN_PLACEHOLDER } from './build.mjs';
 import { act, ACT_OPS } from './thread.mjs';
 import { skillPaths } from './skills.mjs';
@@ -34,6 +34,59 @@ export function createHubServer(cfg, opts = {}) {
   const platform = opts.platform || realPlatform;
   const page = path.join(cfg.dataDir, 'index.html');
   let srv;
+  const sseClients = new Set();
+  let ssePing = null, sseWatch = null, lastFp = '';
+
+  const computeFingerprint = () => {
+    const parts = [];
+    for (const s of streams(cfg)) {
+      const m1 = stat(s.file)?.mtimeMs || 0;
+      const m2 = stat(threadFile(s.dir))?.mtimeMs || 0;
+      parts.push(`${s.id}:${m1}:${m2}`);
+    }
+    return parts.join('|');
+  };
+  const MAX_SSE = 20;
+  const dropSse = res => {
+    sseClients.delete(res);
+    if (!sseClients.size) stopSseTimers();
+  };
+  const broadcastChange = () => {
+    lastFp = computeFingerprint();
+    const msg = `event: change\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`;
+    for (const res of sseClients) {
+      if (res.destroyed || res.writableEnded) { dropSse(res); continue; }
+      try { res.write(msg); } catch { dropSse(res); }
+    }
+  };
+  const stopSseTimers = () => {
+    if (ssePing) { clearInterval(ssePing); ssePing = null; }
+    if (sseWatch) { clearInterval(sseWatch); sseWatch = null; }
+  };
+  const startSseTimers = () => {
+    if (!ssePing) {
+      ssePing = setInterval(() => {
+        for (const res of sseClients) {
+          if (res.destroyed || res.writableEnded) { dropSse(res); continue; }
+          try { res.write(': ping\n\n'); } catch { dropSse(res); }
+        }
+      }, 25000);
+      ssePing.unref?.();
+    }
+    if (!sseWatch) {
+      lastFp = computeFingerprint();
+      sseWatch = setInterval(() => {
+        if (!sseClients.size) return;
+        const fp = computeFingerprint();
+        if (fp !== lastFp) {
+          lastFp = fp;
+          try { build(cfg); } catch { /* ignore transient edit */ }
+          broadcastChange();
+        }
+      }, 3000);
+      sseWatch.unref?.();
+    }
+  };
   const port = () => srv.address().port;
   const hostOk = h => { const p = port(); return h === `localhost:${p}` || h === `127.0.0.1:${p}`; };
   const originOk = o => { const p = port(); return o === `http://localhost:${p}` || o === `http://127.0.0.1:${p}`; };
@@ -75,7 +128,37 @@ export function createHubServer(cfg, opts = {}) {
     createReadStream(abs).pipe(res);
   }
 
-  function api(req, res, op) {
+  function serveEvents(req, res) {
+    if (req.method !== 'GET') return send(res, 405, 'GET only');
+    if (req.headers['sec-fetch-site'] === 'cross-site') return send(res, 403, 'cross-site load refused');
+    if (sseClients.size >= MAX_SSE) return send(res, 429, 'too many event streams');
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive', ...SEC_HEADERS });
+    res.write('event: ready\ndata: {"ok":true}\n\n');
+    sseClients.add(res);
+    startSseTimers();
+    req.on('close', () => dropSse(res));
+    res.on('close', () => dropSse(res));
+    res.on('error', () => dropSse(res));
+  }
+
+  function serveActivity(req, res, url) {
+    if (req.method !== 'GET') return json(res, 405, { error: 'GET only' });
+    if (req.headers['sec-fetch-site'] === 'cross-site') return json(res, 403, { error: 'cross-site load refused' });
+    if (!sameToken(req.headers['x-hub-token'], token(cfg))) return json(res, 403, { error: 'bad or missing token: reload the page' });
+    const entries = collectActivity(streams(cfg), {
+      streamId: url.searchParams.get('stream') || undefined,
+      itemId: url.searchParams.get('item') || undefined,
+      by: url.searchParams.get('by') || undefined,
+      op: url.searchParams.get('op') || undefined,
+      q: url.searchParams.get('q') || undefined,
+      limit: url.searchParams.get('limit') || 200,
+    });
+    return json(res, 200, { ok: true, entries });
+  }
+
+  function api(req, res, op, url) {
+    if (op === 'events') return serveEvents(req, res);
+    if (op === 'activity') return serveActivity(req, res, url);
     if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
     if (!originOk(req.headers.origin || '')) return json(res, 403, { error: 'bad origin' });
     if (!/^application\/json/i.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'JSON only' });
@@ -87,7 +170,7 @@ export function createHubServer(cfg, opts = {}) {
       let p; try { p = JSON.parse(body || '{}'); } catch { return json(res, 400, { error: 'bad JSON' }); }
       if (!p || typeof p !== 'object' || Array.isArray(p)) return json(res, 400, { error: 'JSON object expected' });
       try {
-        if (op === 'rebuild') { build(cfg); return json(res, 200, { ok: true }); }
+        if (op === 'rebuild') { build(cfg); broadcastChange(); return json(res, 200, { ok: true }); }
         if (op === 'open') {
           const abs = path.resolve(String(p.path || ''));
           // inside the roots, or exactly a catalogued skill folder / SKILL.md / listed file (skills can live in the home folder or the plugin)
@@ -99,6 +182,7 @@ export function createHubServer(cfg, opts = {}) {
         }
         if (!ACT_OPS.includes(op)) return json(res, 404, { error: 'unknown action ' + op });
         const r = act(cfg, op, p);
+        broadcastChange();
         return json(res, 200, { ok: true, out: r.out });
       } catch (e) {
         if (e instanceof HubError) return json(res, 400, { error: e.message });
@@ -112,7 +196,7 @@ export function createHubServer(cfg, opts = {}) {
     try {
       if (!hostOk(req.headers.host || '')) return send(res, 421, 'wrong host');
       const url = new URL(req.url, 'http://localhost'), p = url.pathname;
-      if (p.startsWith('/api/')) return api(req, res, p.slice(5));
+      if (p.startsWith('/api/')) return api(req, res, p.slice(5), url);
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'GET only');
       if (req.headers['sec-fetch-site'] === 'cross-site') return send(res, 403, 'cross-site load refused');
       if (p === '/' || p === '/hub') return send(res, 302, '', 'text/plain', { Location: '/hub/' });
@@ -120,6 +204,11 @@ export function createHubServer(cfg, opts = {}) {
       if (p === '/file') return serveFile(req, res, url);
       send(res, 404, 'not found');
     } catch (e) { send(res, 500, 'server error: ' + e.message); }
+  });
+  srv.on('close', () => {
+    stopSseTimers();
+    for (const res of sseClients) { try { res.end(); } catch { /* ignore */ } }
+    sseClients.clear();
   });
   return srv;
 }

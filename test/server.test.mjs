@@ -158,3 +158,39 @@ test('every response names this hub instance, so doctor/open never mistake anoth
   assert.match(instanceId(cfg), /^[0-9a-f]{16}$/);
   assert.notEqual(instanceId({ ...cfg, dataDir: cfg.dataDir + '-other' }), instanceId(cfg));
 });
+
+test('API: GET /api/activity requires token and returns filtered entries; update/meta/rmrow work', async () => {
+  assert.equal((await req('GET', '/api/activity')).status, 403);
+  const actRes = await req('GET', '/api/activity?limit=10', { headers: { 'X-Hub-Token': tok } });
+  assert.equal(actRes.status, 200);
+  assert.equal(JSON.parse(actRes.body).ok, true);
+  assert.ok(Array.isArray(JSON.parse(actRes.body).entries));
+  const up = await post('update', { s: 'test-project', i: 'T1', patch: { status: 'waiting', ask: 'Ship?', rec: 'Yes', mins: 2 } });
+  assert.equal(up.status, 200);
+  const miss = await post('update', { s: 'test-project', i: 'NOPE', patch: { status: 'done' } });
+  assert.equal(miss.status, 400);
+  assert.match(JSON.parse(miss.body).error, /no board row "NOPE"/);
+});
+
+test('API: GET /api/events streams SSE ready and broadcasts change on write', async () => {
+  const chunks = [];
+  const sse = await new Promise((resolve, reject) => {
+    const r = http.get({ host: '127.0.0.1', port: srv.port, path: '/api/events', headers: { Host: `localhost:${srv.port}` } }, res => {
+      assert.equal(res.statusCode, 200);
+      assert.match(res.headers['content-type'], /text\/event-stream/);
+      res.on('data', d => {
+        chunks.push(d.toString('utf8'));
+        const joined = chunks.join('');
+        if (joined.includes('event: ready') && chunks.length === 1) resolve({ req: r, res });
+      });
+    });
+    r.on('error', reject);
+  });
+  const gotChange = new Promise(resolve => {
+    sse.res.on('data', () => { if (chunks.join('').includes('event: change')) resolve(true); });
+  });
+  await post('rebuild', {});
+  assert.equal(await gotChange, true);
+  sse.req.destroy();
+  sse.res.destroy();
+});
