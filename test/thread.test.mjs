@@ -153,3 +153,121 @@ test('argument parsing: flags with values, boolean flags, --x=y', () => {
   assert.deepEqual(parseArgs(['add', 's', '--re', 'c1', 'text', '--no-build']), { pos: ['add', 's', 'text'], flags: { re: 'c1', 'no-build': true } });
   assert.deepEqual(parseArgs(['--title=A B', 'x']).flags, { title: 'A B' });
 });
+
+test('set normalizes capitalized field names, rejects bypasses, and skips no-op writes', () => {
+  const w = setup(), cfg = w.cfg();
+  assert.match(cli(cfg, ['set', 'test-project', 'T1', 'Status', 'garbage', '--no-build']).err, /status must be/);
+  assert.match(cli(cfg, ['set', 'test-project', 'T1', 'Stage', 'bogus', '--no-build']).err, /stage must be/);
+  assert.equal(cli(cfg, ['set', 'test-project', 'T1', 'Status', 'doing', '--no-build']).code, 0);
+  assert.ok(!fs.existsSync(threadFile(w.dir)), 'no-op set does not append an edit');
+  assert.equal(cli(cfg, ['set', 'test-project', 'T1', 'Next step', 'Ship it', '--no-build']).code, 0);
+  assert.equal(events(w)[0].field, 'next');
+  cleanup(w.dir, w.data);
+});
+
+test('add, resolve and reopen validate target row and comment IDs', () => {
+  const w = setup(), cfg = w.cfg();
+  assert.match(cli(cfg, ['add', 'test-project', 'NOPE', 'note', 'x', '--no-build']).err, /no board row "NOPE"/);
+  assert.match(cli(cfg, ['add', 'test-project', 'T1', 'answer', 'x', '--re', 'c_missing', '--no-build']).err, /no comment "c_missing"/);
+  assert.match(cli(cfg, ['resolve', 'test-project', 'c_missing', '--no-build']).err, /no comment "c_missing"/);
+  assert.match(cli(cfg, ['reopen', 'test-project', 'c_missing', '--no-build']).err, /no comment "c_missing"/);
+  const cid = cli(cfg, ['add', 'test-project', 'T1', 'todo', 'Fix it', '--no-build']).out;
+  assert.equal(cli(cfg, ['resolve', 'test-project', cid, 'fixed', '--no-build']).code, 0);
+  assert.equal(events(w).find(e => e.op === 'resolve').item, 'T1');
+  cleanup(w.dir, w.data);
+});
+
+test('update, bulk, auto-ID, sprint lifecycle, meta, activity, today, and tidy', () => {
+  const v3Board = `---
+schema: 3
+title: Sprint App
+key: SA
+area: Work
+kind: app
+health: green
+phase: Build
+updated: 2026-06-01
+summary: Test v3 board
+now: SA-1
+---
+
+## Waiting on you
+- Approve release notes
+
+## Now
+- SA-1
+
+## Next
+- SA-2
+
+## Board
+| ID | Type | Item | Priority | Stage | Status | Owner | Due | Next step | Note |
+|---|---|---|---|---|---|---|---|---|---|
+| SA-1 | feature | Core API | p1 | build | doing | agent | 2026-06-05 | Finish tests | |
+| SA-2 | bug | Fix crash | p0 | test | blocked | agent | 2026-06-04 | Unblock CI | |
+| SA-3 | task | Docs | p2 | plan | todo | agent | — | Draft | |
+
+## Done recently
+- 2026-06-01 Init
+
+## Links
+- (none)
+`;
+  const w = workspace({ 'STATUS.md': v3Board }, { roots: ['.'], sprints: { maxSize: 3, defaultDays: 7, activeBoards: [] } });
+  const cfg = w.cfg();
+
+  // auto-ID + metadata
+  const added = cli(cfg, ['addrow', 'sprint-app', 'auto', 'New feature', '--json', JSON.stringify({ type: 'feature', priority: 'p1', points: 5, labels: 'api,v2' }), '--no-build']);
+  assert.equal(added.code, 0);
+  assert.equal(added.out, 'SA-4');
+
+  // update atomic board + ## Items metadata
+  assert.equal(cli(cfg, ['update', 'sprint-app', 'SA-1', '--json', JSON.stringify({ status: 'waiting', owner: 'you', ask: 'Ship now?', rec: 'Yes, go', mins: 2 }), '--no-build']).code, 0);
+  assert.match(stat(w), /- ask: Ship now\?/);
+  assert.match(stat(w), /- rec: Yes, go/);
+  assert.match(stat(w), /- mins: 2/);
+
+  // sprint start + cap enforcement + carry-over
+  assert.equal(cli(cfg, ['sprint', 'sprint-app', 'start', 'SA-1', 'SA-2', '--goal', 'Ship v1', '--size', '3', '--no-build']).code, 0);
+  assert.match(cli(cfg, ['sprint', 'sprint-app', 'show']).out, /Sprint 1/);
+  assert.match(cli(cfg, ['sprint', 'sprint-app', 'add', 'SA-3', 'SA-4', '--no-build']).err, /capacity exceeded/);
+  assert.equal(cli(cfg, ['sprint', 'sprint-app', 'add', 'SA-3', '--no-build']).code, 0);
+  assert.equal(cli(cfg, ['sprint', 'sprint-app', 'remove', 'SA-3', '--no-build']).code, 0);
+
+  // bulk update
+  assert.equal(cli(cfg, ['bulk', 'sprint-app', 'SA-3,SA-4', '--priority', 'p1', '--no-build']).code, 0);
+
+  // today right-to-left ordering (blocked SA-2 before waiting SA-1)
+  const td = cli(cfg, ['today', 'sprint-app', '--date', '2026-06-05']);
+  assert.equal(td.code, 0);
+  assert.ok(td.out.indexOf('SA-2') < td.out.indexOf('SA-1'), 'blocked comes before waiting');
+
+  // meta + tidy + activity
+  assert.equal(cli(cfg, ['meta', 'sprint-app', 'health', 'amber', '--no-build']).code, 0);
+  assert.match(cli(cfg, ['tidy', 'sprint-app', '--no-build']).out, /Archived 1 bullet/);
+  assert.match(cli(cfg, ['activity', 'sprint-app', '--by', 'agent']).out, /stream\.health/);
+
+  // rmrow cleans up now, sprint_items, and ## Items block, and nextIdFor does not reuse SA-4
+  assert.equal(cli(cfg, ['rmrow', 'sprint-app', 'SA-4', '--no-build']).code, 0);
+  assert.equal(cli(cfg, ['addrow', 'sprint-app', 'auto', 'Fifth', '--no-build']).out, 'SA-5');
+  assert.equal(cli(cfg, ['rmrow', 'sprint-app', 'SA-1', '--no-build']).code, 0);
+  assert.ok(!/now: SA-1/.test(stat(w)), 'now cleared');
+  assert.ok(!/### SA-1/.test(stat(w)), 'item block removed');
+  assert.ok(!/sprint_items:.*SA-1/.test(stat(w)), 'removed from sprint_items');
+
+  cleanup(w.dir, w.data);
+});
+
+test('regression: validateItemPatch rejects booleans, act(sprint goal/size) works, and clearing ask on file without ## Items is a no-op', () => {
+  const w = setup(), cfg = w.cfg();
+  assert.match(cli(cfg, ['update', 'test-project', 'T1', '--json', '{"points":true}', '--no-build']).err, /points must be/);
+  assert.match(cli(cfg, ['addrow', 'test-project', 'bad id', 'Title', '--no-build']).err, /spaces/);
+  assert.equal(cli(cfg, ['update', 'test-project', 'T1', '--json', '{"ask":"","rec":""}', '--no-build']).code, 0);
+  assert.ok(!stat(w).includes('## Items'), 'clearing absent item keys does not create empty ## Items');
+  act(cfg, 'sprint', { s: 'test-project', action: 'start', ids: ['T1'] });
+  act(cfg, 'sprint', { s: 'test-project', action: 'goal', goal: 'Ship cleanly' });
+  act(cfg, 'sprint', { s: 'test-project', action: 'size', size: 4 });
+  assert.match(stat(w), /sprint_goal: Ship cleanly/);
+  assert.match(stat(w), /sprint_size: 4/);
+  cleanup(w.dir, w.data);
+});

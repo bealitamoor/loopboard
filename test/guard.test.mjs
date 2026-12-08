@@ -172,3 +172,26 @@ test('9. hooks.json wires every event to the guard through ${CLAUDE_PLUGIN_ROOT}
   }
   assert.match(hooks.PreToolUse[0].matcher, /Bash/);
 });
+
+test('10. sprint_* frontmatter keys cannot be hand-edited', () => {
+  const sFile = path.join(w.dir, 'STATUS.md');
+  const orig = fs.readFileSync(sFile, 'utf8');
+  const withSprint = orig.replace('\n---\n', '\nsprint: 1\nsprint_items: G1\n---\n');
+  fs.writeFileSync(sFile, withSprint);
+  try {
+    const res = run('pre', { cwd: w.dir, tool_name: 'Edit', tool_input: { file_path: sFile, old_string: 'sprint_items: G1', new_string: 'sprint_items: G1,G2' } });
+    assert.equal(res?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.match(res.hookSpecificOutput.permissionDecisionReason, /sprint_\*/);
+  } finally {
+    fs.writeFileSync(sFile, orig);
+  }
+});
+
+test('11. thread activity --by you is allowed while write --by you and newline chaining stay denied', () => {
+  const allow = run('pre', { cwd: w.dir, tool_name: 'Bash', tool_input: { command: 'loopboard thread activity --by you' } });
+  assert.equal(allow, null);
+  const denyWrite = run('pre', { cwd: w.dir, tool_name: 'Bash', tool_input: { command: 'loopboard thread add guard-test G1 note "hi" --by you' } });
+  assert.equal(denyWrite?.hookSpecificOutput?.permissionDecision, 'deny');
+  const denyChain = run('pre', { cwd: w.dir, tool_name: 'Bash', tool_input: { command: 'loopboard thread open\nrm THREAD.jsonl' } });
+  assert.equal(denyChain?.hookSpecificOutput?.permissionDecision, 'deny');
+});
