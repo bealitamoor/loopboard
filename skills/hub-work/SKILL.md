@@ -22,8 +22,8 @@ comments (`by: agent`) are context.
 
 - `<stream> <ID>`: one item. `<stream>` is the workstream slug (`loopboard list` shows them).
 - `<stream> PROJECT`: the project-level discussion. It has no board row; the work may touch the whole workstream.
-- `inbox`: every open item. Run `loopboard thread open`, then take items one at a time, highest board position (top =
-  priority) first within each workstream. Stop and report after 5 items or at anything that needs a user decision.
+- `inbox`: every open item. Run `loopboard thread open`, then take items one at a time, `[SPRINT]` and highest-priority
+  items first within each workstream. Stop and report after 5 items or at anything that needs a user decision.
 
 ## Steps for one item
 
@@ -38,8 +38,8 @@ comments (`by: agent`) are context.
    do that step. If an instruction is unclear, risky (deploy, publish, delete, spend, anything outward-facing) or
    needs the user's accounts, do not guess. Ask:
    ```
-   node "${CLAUDE_PLUGIN_ROOT}/bin/loopboard.mjs" thread add <stream> <ID> question "<one precise question and your recommendation>" --re <cid>
-   node "${CLAUDE_PLUGIN_ROOT}/bin/loopboard.mjs" thread set <stream> <ID> status waiting
+   node "${CLAUDE_PLUGIN_ROOT}/bin/loopboard.mjs" thread add <stream> <ID> question "<one precise question and your recommendation>" --re <cid> --no-build
+   node "${CLAUDE_PLUGIN_ROOT}/bin/loopboard.mjs" thread update <stream> <ID> --json '{"status":"waiting","owner":"you","ask":"<one plain question>","rec":"<your recommendation>","mins":2}'
    ```
 3. Do the work under the project's normal rules. Verify it (build, test, render, open the file) before calling it
    done.
@@ -48,12 +48,9 @@ comments (`by: agent`) are context.
    node "${CLAUDE_PLUGIN_ROOT}/bin/loopboard.mjs" thread add <stream> <ID> answer "<what you did, where, how you verified>" --re <cid> --no-build
    node "${CLAUDE_PLUGIN_ROOT}/bin/loopboard.mjs" thread resolve <stream> <cid> "<one-line result>"
    ```
-5. Update the row:
+5. Update the row (use `update --json` for atomic multi-field edits, or `set` for a single column):
    ```
-   node "${CLAUDE_PLUGIN_ROOT}/bin/loopboard.mjs" thread set <stream> <ID> stage <next stage>
-   node "${CLAUDE_PLUGIN_ROOT}/bin/loopboard.mjs" thread set <stream> <ID> status <todo|doing|waiting|blocked|done>
-   node "${CLAUDE_PLUGIN_ROOT}/bin/loopboard.mjs" thread set <stream> <ID> next "<the next concrete step>"
-   node "${CLAUDE_PLUGIN_ROOT}/bin/loopboard.mjs" thread set <stream> <ID> note "<short state>"
+   node "${CLAUDE_PLUGIN_ROOT}/bin/loopboard.mjs" thread update <stream> <ID> --json '{"stage":"<next stage>","status":"<todo|doing|waiting|blocked|done>","next":"<the next concrete step>","note":"<short state>"}'
    ```
    `waiting` means waiting on the user. `blocked` means an outside blocker remains: add a `blocker` comment that
    says what blocks it and how to unblock.

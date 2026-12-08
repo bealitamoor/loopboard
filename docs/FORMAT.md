@@ -34,6 +34,9 @@ rules: ../RULES.md         # optional: rules file shown in the Rules tab (relati
 | `summary` | yes | one sentence |
 | `now` | no | board ID of the row being worked on right now |
 | `rules` | no | relative path to a rules file |
+| `schema` | no | optional schema version (`3` for 10-column boards) |
+| `key` | no | optional short uppercase prefix (`^[A-Z][A-Z0-9]{1,5}$`) for auto-assigned IDs (`KEY-1`, `KEY-2`) |
+| `sprint_*` | no | sprint state (`sprint`, `sprint_start`, `sprint_end`, `sprint_goal`, `sprint_size`, `sprint_items`), managed only via `loopboard thread sprint` |
 
 ## Body: the sections, in this order
 
@@ -52,13 +55,18 @@ personal data in it; name the path where a secret lives instead.
 
 ## Board
 
-One table, the same columns for every kind:
+One table; both the compact 7-column form and the 10-column schema v3 form are supported (run `loopboard migrate` to upgrade a 7-column board):
 
 ```
-| ID | Item | Stage | Status | Next step | Date | Note |
-|---|---|---|---|---|---|---|
-| T01 | Login screen | build | doing | Wire up the form | 2026-01-20 | |
+| ID | Type | Item | Priority | Stage | Status | Owner | Due | Next step | Note |
+|---|---|---|---|---|---|---|---|---|---|
+| T01 | feature | Login screen | p1 | build | doing | agent | 2026-01-20 | Wire up the form | |
 ```
+
+- **Type** (optional, defaults to the kind's default): issue type for the kind (e.g. `feature`, `bug`, `task`, `chore`, `spike`, `release` for `app`).
+- **Priority** (optional, default `p2`): `p0` (Critical), `p1` (High), `p2` (Medium), `p3` (Low).
+- **Owner** (optional, default `agent`, or `you` when `status` is `waiting`): `you`, `agent`, `both`.
+- **Due** (alias `Date`): `YYYY-MM-DD` (due, scheduled or published), or `—`.
 
 Extra columns may follow `Note` (for example `Cluster`, `Length`, `Channel`); they are shown as they are.
 One row per unit of work: a ticket, a post, an article, a design. Keep the board to what is live (about 40 rows).
@@ -94,6 +102,14 @@ the folder of the `STATUS.md`. The page reads the real files, so never paste the
 | `url` | `Live \| https://example.com/post` | a link button |
 | `cmd` | `Render \| node scripts/render.mjs 013` | the command with a copy button (runs from the STATUS.md folder) |
 | `copy` | `Hashtags \| #a #b` | a short copy-ready text |
+| `start` | `2026-01-10` | Timeline/Gantt bar start date (`YYYY-MM-DD`) |
+| `labels` | `seo, android` | comma-separated tags (add `yours` for user-only tasks) |
+| `epic` | `EP-1` | parent/epic reference |
+| `depends` | `T01, T02` | comma-separated prerequisite row IDs |
+| `points` | `3` | non-negative effort estimate |
+| `ask` | `Ship v1.0 today?` | decision question shown in Overview "Needs you" |
+| `rec` | `Yes, ship now` | recommendation behind the one-click "Yes, go" button |
+| `mins` | `2` | estimated minutes needed from the user |
 
 Example:
 
@@ -118,6 +134,7 @@ Each kind is a stage set; the stages are the progress dots on the Board. Add you
 | `design` | design tasks from brief to ship | `brief` > `explore` > `wireframe` > `visual` > `review` > `handoff` > `shipped` |
 | `social` | social posts | `idea` > `draft` > `visual` > `scheduled` > `posted` > `measured` |
 | `plan` | a personal planner board | `backlog` > `this-week` > `today` > `done` |
+| `ops` | infra, CI/CD, automation, maintenance, security | `triage` > `planned` > `running` > `verified` > `done` |
 
 ## Config: skills catalog
 
