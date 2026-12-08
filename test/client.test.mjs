@@ -34,7 +34,7 @@ test('every route renders, served and as a read-only file', () => {
   const dir = copyDir(DEMO, path.join(root, 'demo'));
   const res = build(loadConfig({ cwd: dir, env: { LOOPBOARD_HOME: data } }), { write: false });
   const json = dataOf(res.html);
-  const routes = ['', '#overview', '#pocket-notes', '#pocket-notes/notes', '#pocket-notes/pages', '#pocket-notes/talk', '#pocket-notes/rules', '#pocket-notes/i/PN-3', '#brand-refresh', '#brand-refresh/i/BR-2', '#launch-week-social/i/LS-4', '#launch-week-social/i/LS-3'];
+  const routes = ['', '#overview', '#today', '#activity', '#pocket-notes', '#pocket-notes/timeline', '#pocket-notes/activity', '#pocket-notes/notes', '#pocket-notes/pages', '#pocket-notes/talk', '#pocket-notes/rules', '#pocket-notes/i/PN-3', '#brand-refresh', '#brand-refresh/i/BR-2', '#launch-week-social/i/LS-4', '#launch-week-social/i/LS-3'];
   for (const protocol of ['http:', 'file:']) for (const hash of routes) {
     const out = runPage(json, { protocol, hash });
     assert.ok(out.main.length > 50, `${protocol} ${hash || '(empty)'} rendered`);
@@ -66,4 +66,17 @@ test('single mode: no overview, the project opens directly', () => {
 
 test('page text never mentions a private app or helper scheme', () => {
   assert.ok(!/personalhub|HubReveal|vscode:\/\/|Finder/i.test(CLIENT));
+});
+
+test('overview renders Needs you decision cards and theme switcher', () => {
+  const w = workspace({
+    'STATUS.md': status({ title: 'Decision App' }, '| T1 | Release 1.0 | review | waiting | Approve | 2026-06-10 | |') + '\n## Items\n### T1\n- ask: Ship 1.0 today?\n- rec: Yes, ship now\n- mins: 2\n',
+  }, { roots: ['.'], mode: 'multi' });
+  const res = build(w.cfg(), { write: false });
+  const out = runPage(dataOf(res.html), { protocol: 'http:', hash: '#overview' });
+  assert.ok(out.main.includes('Needs you'));
+  assert.ok(out.main.includes('Ship 1.0 today?'));
+  assert.ok(out.main.includes('Yes, go'));
+  assert.ok(out.side.includes('data-theme-pick="dark"'));
+  cleanup(w.dir, w.data);
 });
