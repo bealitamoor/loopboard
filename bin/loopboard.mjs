@@ -11,14 +11,15 @@ const HELP = `loopboard <command>   (short alias: lb)
   new <folder> --title T --kind K [--area A] create <folder>/STATUS.md from the kind's template
   doctor                                     check Node, config, data dir, port, editor and every STATUS.md
   build [--check]                            render the page into the data dir; --check only validates (writes nothing), fails on format errors
+  migrate [--dry-run]                        upgrade 7-column STATUS.md boards to 10-column schema v3 and normalize THREAD.jsonl fields
   serve [--port N]                           run the local server (foreground)
   open                                       open the served page in the default browser (starts nothing)
   service install|remove|status              keep the server running (launchd, Startup-folder launcher on Windows, systemd --user)
   list                                       workstreams with health, waiting count, open comments
   skills [--role R] [--json]                 the skills catalog: which skill to use for what (plugin, project, user, extra folders)
-  thread open|show|add|resolve|reopen|set|order|addrow|rmrow ...   comments and board rows (agent writes only)
+  thread open|show|today|activity|add|resolve|reopen|set|update|bulk|order|addrow|rmrow|sprint|meta|tidy ...   comments, rows & sprints (agent writes only)
 
-kinds: app pipeline campaign research design social plan (+ any "kinds" in loopboard.config.json)
+kinds: app pipeline campaign research design social plan ops (+ any "kinds" in loopboard.config.json)
 Docs: docs/SPEC.md`;
 
 async function main(argv) {
@@ -32,6 +33,7 @@ async function main(argv) {
   switch (cmd) {
     case 'new': return C.newStream(cfg, cwd, pos, flags);
     case 'build': return C.buildCmd(cfg, flags);
+    case 'migrate': return C.migrateCmd(cfg, flags);
     case 'serve': return C.serve(cfg, flags);
     case 'open': return C.openCmd(cfg, flags);
     case 'service': return C.service(cfg, pos[0]);

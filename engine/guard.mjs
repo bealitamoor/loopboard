@@ -18,7 +18,7 @@ import { loadConfig } from './config.mjs';
 import { BIN, isInside, read, streams, readThread, openComments, relTo, tokenFile, COMMENT_KINDS } from './lib.mjs';
 
 const HUBCMD = `node "${BIN}" thread`;
-const BOARD_HOW = `Change board rows with \`${HUBCMD} set <stream> <ID> <column> "<value>"\` / \`addrow\` / \`rmrow\` / \`order\` (streams: \`${HUBCMD} open\`). Other STATUS.md sections can be edited normally.`;
+const BOARD_HOW = `Change board rows with \`${HUBCMD} set|update|addrow|rmrow|order\` and sprints with \`${HUBCMD} sprint\` (streams: \`${HUBCMD} open\`). Other STATUS.md sections can be edited normally.`;
 const PRE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 
 const deny = why => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `[loopboard guard] ${why} (the hub is the only way to change threads and board rows)` } });
@@ -29,6 +29,11 @@ const boardOf = text => {
   if (i < 0) return '';
   const rest = lines.slice(i + 1), end = rest.findIndex(l => /^##\s/.test(l));
   return (end < 0 ? rest : rest.slice(0, end)).filter(l => l.trim().startsWith('|')).map(l => l.trim()).join('\n');
+};
+const sprintFmOf = text => {
+  const m = String(text ?? '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return '';
+  return m[1].split(/\r?\n/).filter(l => /^sprint(_(?:start|end|goal|size|items))?\s*:/i.test(l.trim())).map(l => l.trim()).join('\n');
 };
 function afterEdit(file, ti, tool) {
   const cur = read(file);
@@ -72,12 +77,12 @@ export function checkBash(cfg, cwd, cmd) {
   const inScope = isInside(cfg.roots, cwd) || mentionsRoot;
   // the local hub server serves the page with its write token embedded and writes as "you": agents never call it
   const host = '(localhost|127\\.0\\.0\\.1|\\[::1\\]|0\\.0\\.0\\.0)\\s*:\\s*' + cfg.port;
-  if (new RegExp(host + '\\b', 'i').test(full) && (inScope || new RegExp(host + '/(hub|file|api/(comment|resolve|reopen|set|order|addrow|rebuild|open))', 'i').test(full)))
+  if (new RegExp(host + '\\b', 'i').test(full) && (inScope || new RegExp(host + '/(hub|file|api/(comment|resolve|reopen|set|update|order|addrow|rmrow|bulk|sprint|meta|tidy|activity|events|rebuild|open))', 'i').test(full)))
     return deny(`the hub server on :${cfg.port} is the user's write path (it writes as "you"); agents use \`${HUBCMD} ...\`.`);
   if (!inScope) return null;
-  if (/\bthread\b[^;&|]*--by\s+["']?(?!agent)\S/.test(full)) return deny('agents cannot write as "you". Drop `--by`; agent writes are always by "agent".');
+  if (/\bthread\b[^;&|\r\n]*--by\s+["']?(?!agent)\S/.test(full) && !/\bthread\s+activity\b/.test(bare)) return deny('agents cannot write as "you". Drop `--by`; agent writes are always by "agent".');
   const lead = plain.replace(/^\s*cd\s+\S+\s*&&\s*/, '');
-  if (HUB_THREAD.test(lead) && !/[;&|<>`]|\$\(/.test(bare.replace(/^\s*cd\s+\S+\s*&&\s*/, ''))) return null; // a pure `loopboard thread` call is the allowed path
+  if (HUB_THREAD.test(lead) && !/[;&|<>`\r\n]|\$\(/.test(bare.replace(/^\s*cd\s+\S+\s*&&\s*/, ''))) return null; // a pure `loopboard thread` call is the allowed path
   if (/THREAD\.jsonl/.test(full)) return deny(`THREAD.jsonl is only read and written through \`${HUBCMD}\`. Read a thread with \`show <stream> <ID>\`; write with \`add\` / \`resolve\` / \`reopen\`.`);
   if (/hub\.token\b/.test(full)) return deny("the hub token is the hub page's write key; agents may not read or use it.");
   if (segments(full).some(g => writes(g, /STATUS\.md/))) return deny('STATUS.md may not be changed from the shell. ' + BOARD_HOW + ' For the prose sections use the Edit tool.');
@@ -97,6 +102,7 @@ export function checkPre(cfg, input) {
     if (base === 'STATUS.md') {
       const { before, after } = afterEdit(p, ti, tool);
       if (before != null && after != null && boardOf(before) !== boardOf(after)) return deny('this edit changes ## Board rows of ' + relTo(cfg, p) + '. ' + BOARD_HOW);
+      if (before != null && after != null && sprintFmOf(before) !== sprintFmOf(after)) return deny('this edit changes sprint_* frontmatter of ' + relTo(cfg, p) + `. Manage sprints with \`${HUBCMD} sprint <stream> start|add|remove|goal|size|end\`.`);
     }
     return null;
   }

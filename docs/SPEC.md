@@ -50,7 +50,8 @@ README.md LICENSE CHANGELOG.md CONTRIBUTING.md .gitignore .github/workflows/test
   "port": 4747,
   "editor": "code",                     // command used for "Open in editor" (code, cursor, zed, subl, idea, none)
   "kinds": {},                          // optional extra kinds: { "name": ["stage1", "stage2", ...] }
-  "skills": { "user": true, "dirs": [] } // Skills catalog: read ~/.claude/skills (false hides it); extra skill folders
+  "skills": { "user": true, "dirs": [] }, // Skills catalog: read ~/.claude/skills (false hides it); extra skill folders
+  "sprints": { "maxSize": 7, "defaultDays": 7, "activeBoards": [] } // Sprint cap, default length, optional board allowlist
 }
 ```
 
@@ -65,6 +66,7 @@ README.md LICENSE CHANGELOG.md CONTRIBUTING.md .gitignore .github/workflows/test
 | design | brief → explore → wireframe → visual → review → handoff → shipped |
 | social | idea → draft → visual → scheduled → posted → measured |
 | plan | backlog → this-week → today → done |
+| ops | triage → planned → running → verified → done |
 
 Status (all kinds): todo · doing · waiting · blocked · done.
 
@@ -76,10 +78,11 @@ Status (all kinds): todo · doing · waiting · blocked · done.
 | `loopboard new <folder> --title T --kind K [--area A]` | creates `<folder>/STATUS.md` from the kind's template |
 | `loopboard doctor` | checks Node version, config, data dir, port, every STATUS.md format; prints fixes |
 | `loopboard build [--check]` | renders the page into the data dir; `--check` only validates (writes nothing) and fails on format errors |
+| `loopboard migrate [--dry-run]` | upgrades 7-column `STATUS.md` boards to 10-column schema v3 and normalizes `THREAD.jsonl` edit field names |
 | `loopboard serve [--port N]` | runs the local server (foreground) |
 | `loopboard open` | opens the served page in the default browser (starts nothing) |
 | `loopboard service install\|remove\|status` | keep the server running in the background: launchd LaunchAgent with KeepAlive (macOS); Startup folder + hidden launcher with a restart loop, no admin (Windows); `systemd --user` with `Restart=on-failure` (Linux). `loopboard serve` in a terminal works everywhere without any service |
-| `loopboard thread open\|show\|add\|resolve\|reopen\|set\|order\|addrow\|rmrow …` | same verbs as the private version; agent writes only |
+| `loopboard thread open\|show\|today\|activity\|add\|resolve\|reopen\|set\|update\|bulk\|order\|addrow\|rmrow\|sprint\|meta\|tidy …` | comments, atomic row/item updates, sprints, activity log and today queue; agent writes only |
 | `loopboard list` | workstreams with health, waiting count, open comments |
 | `loopboard skills [--role R] [--json]` | the skills catalog (same data as the page's Skills view), grouped by role; `--json` prints it without bodies |
 

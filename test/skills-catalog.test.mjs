@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import vm from 'node:vm';
 import { build } from '../engine/build.mjs';
@@ -228,10 +229,15 @@ test('the "open" API accepts a catalogued skill outside the roots and nothing el
   const cfg = w.cfg(), calls = [];
   const srv = await startServer(cfg, { port: 0, platform: { openInEditor: async (...a) => calls.push(a), reveal: async () => { } } });
   const { token } = await import('../engine/lib.mjs');
-  const post = async p => {
-    const r = await fetch(`http://localhost:${srv.port}/api/open`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${srv.port}`, 'x-hub-token': token(cfg) }, body: JSON.stringify(p) });
-    return r.status;
-  };
+  const post = p => new Promise((resolve, reject) => {
+    const body = JSON.stringify(p);
+    const r = http.request({
+      host: '127.0.0.1', port: srv.port, path: '/api/open', method: 'POST', agent: false,
+      headers: { host: `localhost:${srv.port}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), origin: `http://localhost:${srv.port}`, 'x-hub-token': token(cfg) },
+    }, res => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    r.on('error', reject);
+    r.end(body);
+  });
   const home = path.join(w.home, '.claude/skills/home-thing/SKILL.md');
   assert.equal(await post({ how: 'editor', path: home }), 200);
   assert.equal(await post({ how: 'editor', path: path.join(w.home, '.claude/skills/home-thing') }), 200);

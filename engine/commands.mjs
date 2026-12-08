@@ -11,6 +11,7 @@ import { build, formatReport } from './build.mjs';
 import { startServer, instanceId } from './server.mjs';
 import * as platform from './platform.mjs';
 import { collectSkills, canonRole, SOURCE_LABEL } from './skills.mjs';
+import { migrateWorkspace } from './migrate.mjs';
 
 const out = s => process.stdout.write(s + '\n');
 const err = s => process.stderr.write(s + '\n');
@@ -32,8 +33,16 @@ export function renderTemplate(cfg, kind, vars) {
   if (text == null) { // a kind added in loopboard.config.json has no template file: use a generic one
     text = `---\ntitle: {{TITLE}}\narea: {{AREA}}\nkind: ${kind}\nhealth: green\nphase: Starting\nupdated: {{DATE}}\nsummary: Describe what this is and where it stands.\nnow: R1\n---\n\n## Waiting on you\n- nothing\n\n## Now\n- First item\n\n## Next\n- Second item\n\n## Board\n| ID | Item | Stage | Status | Next step | Date | Note |\n|---|---|---|---|---|---|---|\n| R1 | First item | ${stages[0]} | doing | Start it | — | |\n| R2 | Second item | ${stages[0]} | todo | — | — | |\n\n## Done recently\n- {{DATE}} Created this STATUS.md\n\n## Links\n- (add links here)\n`;
   }
-  const v = { TITLE: vars.title, AREA: vars.area || 'Work', DATE: todayStr() };
-  return text.replace(/\{\{(TITLE|AREA|DATE)\}\}/g, (_, k) => v[k]);
+  const words = String(vars.title || 'PRJ').replace(/[^A-Za-z0-9\s]/g, ' ').trim().split(/\s+/).filter(Boolean);
+  const autoKey = (words.length >= 2 ? words.map(w => w[0]).join('').slice(0, 4) : (words[0] || 'PRJ').slice(0, 3)).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'PRJ';
+  const v = {
+    TITLE: vars.title,
+    AREA: vars.area || 'Work',
+    DATE: todayStr(),
+    KEY: vars.key || (autoKey.length >= 2 ? autoKey : autoKey + 'X'),
+    SUMMARY: vars.summary || `Describe ${vars.title || 'this workstream'} and where the work stands.`,
+  };
+  return text.replace(/\{\{(TITLE|AREA|DATE|KEY|SUMMARY)\}\}/g, (_, k) => v[k]);
 }
 
 // ---------------------------------------------------------------- init / new
@@ -75,7 +84,16 @@ export function newStream(cfg, cwd, pos, flags) {
 export function buildCmd(cfg, flags) {
   const res = build(cfg, { write: !flags.check });
   out(formatReport(res));
-  return flags.check && res.issues.length ? 1 : 0;
+  const errs = res.issues.filter(i => i.severity !== 'warn');
+  return flags.check && errs.length ? 1 : 0;
+}
+
+export function migrateCmd(cfg, flags) {
+  const res = migrateWorkspace(cfg, { dryRun: !!flags['dry-run'] });
+  if (!res.migrated.length) { out('Nothing to migrate; all workstreams are already up to date.'); return 0; }
+  for (const m of res.migrated) out(`${res.dryRun ? '[dry-run] ' : ''}${m.file}: ${m.changes.join(', ')}`);
+  out(`${res.dryRun ? 'Would migrate' : 'Migrated'} ${res.migrated.length} workstream(s).`);
+  return 0;
 }
 
 export async function serve(cfg, flags) {

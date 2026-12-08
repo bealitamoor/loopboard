@@ -128,6 +128,8 @@ test('6. STATUS.md must be updated before the session stops', () => {
   assert.equal(warn.decision, undefined, 'second stop warns instead of looping');
   assert.match(warn.systemMessage, /still not updated/);
   fs.writeFileSync(SF, STATUS.replace('updated: 2026-01-01', 'updated: 2026-11-22'));
+  const future = new Date(Date.now() + 2000);
+  fs.utimesSync(SF, future, future);
   assert.equal(run('stop', { ...sess, stop_hook_active: false }), null, 'updated STATUS.md lets the session end');
   // files in skipped folders and STATUS.md itself are not tracked
   const s2 = { session_id: 'stop-test-2', cwd: w.dir };
@@ -171,4 +173,27 @@ test('9. hooks.json wires every event to the guard through ${CLAUDE_PLUGIN_ROOT}
     assert.deepEqual(cmds(ev), [`node "\${CLAUDE_PLUGIN_ROOT}/engine/guard.mjs" ${arg}`], ev);
   }
   assert.match(hooks.PreToolUse[0].matcher, /Bash/);
+});
+
+test('10. sprint_* frontmatter keys cannot be hand-edited', () => {
+  const sFile = path.join(w.dir, 'STATUS.md');
+  const orig = fs.readFileSync(sFile, 'utf8');
+  const withSprint = orig.replace('\n---\n', '\nsprint: 1\nsprint_items: G1\n---\n');
+  fs.writeFileSync(sFile, withSprint);
+  try {
+    const res = run('pre', { cwd: w.dir, tool_name: 'Edit', tool_input: { file_path: sFile, old_string: 'sprint_items: G1', new_string: 'sprint_items: G1,G2' } });
+    assert.equal(res?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.match(res.hookSpecificOutput.permissionDecisionReason, /sprint_\*/);
+  } finally {
+    fs.writeFileSync(sFile, orig);
+  }
+});
+
+test('11. thread activity --by you is allowed while write --by you and newline chaining stay denied', () => {
+  const allow = run('pre', { cwd: w.dir, tool_name: 'Bash', tool_input: { command: 'loopboard thread activity --by you' } });
+  assert.equal(allow, null);
+  const denyWrite = run('pre', { cwd: w.dir, tool_name: 'Bash', tool_input: { command: 'loopboard thread add guard-test G1 note "hi" --by you' } });
+  assert.equal(denyWrite?.hookSpecificOutput?.permissionDecision, 'deny');
+  const denyChain = run('pre', { cwd: w.dir, tool_name: 'Bash', tool_input: { command: 'loopboard thread open\nrm THREAD.jsonl' } });
+  assert.equal(denyChain?.hookSpecificOutput?.permissionDecision, 'deny');
 });
